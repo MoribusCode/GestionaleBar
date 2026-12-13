@@ -249,13 +249,6 @@ module.exports = function (fastify, opts, done) {
                 printTags: printTags
             };
 
-            try {
-                await fastify.printer.stampaScontrino(orderData, printer_ip);
-            } catch (err) {
-                console.error("Errore durante la stampa dello scontrino:", err.message);
-            }
-
-
             const pendingItems = orderData.items.filter(item =>
                 !autoCompleteCategories.has(String(item.category || '').toLowerCase())
             );
@@ -268,6 +261,12 @@ module.exports = function (fastify, opts, done) {
                 });
                 fastify.io.to(`bar-${barId}`).emit('new-order', result);
             }
+
+            // la stampa parte senza far aspettare la cassa: esito e durata restano nel log
+            const printStart = Date.now();
+            fastify.printer.stampaScontrino(orderData, printer_ip)
+                .then(() => console.log(`Scontrino ordine ${order_number} stampato in ${Date.now() - printStart} ms`))
+                .catch(err => console.error(`Errore durante la stampa dello scontrino ${order_number} dopo ${Date.now() - printStart} ms:`, err.message));
 
             return reply.status(201).send({
                 id: orderId,

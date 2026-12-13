@@ -33,10 +33,11 @@ module.exports = fp(async (fastify, opts) => {
         if (orderData.paymentMethod == 'contanti') {
             printer.openCashDrawer();
             await printer.execute();
+            printer.clear(); // altrimenti il comando del cassetto riparte insieme allo scontrino
         }
 
         // Margine sinistro di 16 punti di stampa.
-        await setLeftMargin(printer);
+        setLeftMargin(printer);
 
         // Il logo deve essere aggiunto prima di tutto il testo e del taglio.
         const logoPath = path.join(__dirname, "../assets/logoScontrino.png");
@@ -123,7 +124,7 @@ module.exports = fp(async (fastify, opts) => {
             throw new Error("Stampante non connessa");
         }
 
-        await setLeftMargin(printer);
+        setLeftMargin(printer);
 
         printer.alignCenter();
         printer.bold(true);
@@ -175,8 +176,9 @@ module.exports = fp(async (fastify, opts) => {
         }
     };
 
-    async function setLeftMargin(printer) {
-        await printer.raw(Buffer.from([0x1d, 0x4c, 0x10, 0x00]));
+    // nel buffer e non con raw(), che aprirebbe subito una connessione a parte
+    function setLeftMargin(printer) {
+        printer.append(Buffer.from([0x1d, 0x4c, 0x10, 0x00]));
     }
 
     function sortByCategory(items) {
@@ -212,7 +214,7 @@ module.exports = fp(async (fastify, opts) => {
             const categoryLetter = items[0].prefix || category.charAt(0).toUpperCase() || "?";
 
             // Alcune stampanti ripristinano il margine dopo il taglio precedente.
-            await setLeftMargin(printer);
+            setLeftMargin(printer);
 
             printer.newLine();
             printer.alignCenter();
@@ -250,6 +252,17 @@ module.exports = fp(async (fastify, opts) => {
         }
     }
 
-    fastify.decorate('printer', { stampaScontrino, stampaResocontoChiusura });
+    // una stampa alla volta per stampante: le stampanti termiche accettano una connessione per volta
+    const queues = new Map();
+    const queued = (print) => (data, ip) => {
+        const job = (queues.get(ip) || Promise.resolve()).then(() => print(data, ip));
+        queues.set(ip, job.catch(() => {}));
+        return job;
+    };
+
+    fastify.decorate('printer', {
+        stampaScontrino: queued(stampaScontrino),
+        stampaResocontoChiusura: queued(stampaResocontoChiusura)
+    });
 
 });
