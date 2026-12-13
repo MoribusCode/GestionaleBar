@@ -184,3 +184,6 @@ npm-debug.log
 yarn-error.log
 
 # End of https://www.toptal.com/developers/gitignore/api/visualstudiocode,node,vuejs,vue
+
+# backup del database (migrazioni e scripts/converti-bar2.js)
+Database/bar.db.backup-*

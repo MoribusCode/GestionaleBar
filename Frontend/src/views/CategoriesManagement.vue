@@ -153,8 +153,9 @@ onMounted(() => {
           required
         />
         <p class="text-xs text-slate-400">
-          Per creare una sotto-categoria usa "_" dopo il nome della categoria madre, es. "Bar_2": gli articoli
-          restano visibili ovunque sia abilitata "Bar", ma in Cassa/Postazione puoi tenerli distinti.
+          Per creare una sotto-categoria usa "_" dopo il nome della categoria madre, es. "Bar_2": in Cassa sta nel
+          tab "Bar" e la riceve anche la postazione che gestisce "Bar". Per scegliere in quali bar si vende un
+          prodotto usa "Disponibile in" nella scheda dell'articolo.
         </p>
       </div>
 

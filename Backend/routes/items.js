@@ -22,37 +22,34 @@ const ITEM_COLUMNS = `
     item_sale, item_purchase, item_favorite, (image_data IS NOT NULL) AS has_image
 `;
 
-// condizione SQL che matcha una categoria esatta oppure una sua sotto-categoria (es. "bar" include
-// anche "bar_2", "bar_3"...)
-function categoryMatchClause(categoryNames) {
-    const conditions = categoryNames.map(() => "lower(category) LIKE ?").join(' OR ');
-    const params = categoryNames.map((name) => `${name.toLowerCase()}%`);
-    return { conditions, params };
+const AVAILABLE_IN_BAR = 'id IN (SELECT item_id FROM bar_items WHERE bar_id = ?)';
+
+async function setItemBars(itemId, barIds) {
+    await dbRun('DELETE FROM bar_items WHERE item_id = ?', [itemId]);
+    if (barIds.length === 0) return;
+    await dbRun(
+        `INSERT INTO bar_items (bar_id, item_id) SELECT id, ? FROM bar WHERE id IN (${barIds.map(() => '?').join(', ')})`,
+        [itemId, ...barIds]
+    );
 }
 
 module.exports = function (fastify, opts, done) {
 
-    // GET - endpoint per fetchare gli item dal db: tutti se admin, solo le categorie del proprio bar altrimenti
+    // GET - endpoint per fetchare gli item dal db: tutti se admin, solo quelli disponibili nel proprio bar altrimenti
     fastify.get("/get-items",
         { preHandler: fastify.authorize([]) }, async (request, reply) => {
             try {
                 if (request.user.role === 'admin') {
-                    const items = await dbAll(`SELECT ${ITEM_COLUMNS} FROM items`);
+                    const rows = await dbAll(`SELECT ${ITEM_COLUMNS},
+                        (SELECT json_group_array(bar_id) FROM bar_items WHERE item_id = items.id) AS bar_ids
+                        FROM items`);
+                    const items = rows.map(row => ({ ...row, bar_ids: JSON.parse(row.bar_ids) }));
                     return { items };
                 }
 
-                console.log("request.user.bar_id: ", request.user.bar_id);
-
-                const bar = await dbGet("SELECT categories FROM bar WHERE id = ?", [request.user.bar_id]);
-                if (!bar) return reply.code(404).send({ error: "Bar non trovato" });
-
-                const categories = JSON.parse(bar.categories);
-                if (categories.length === 0) return { items: [] };
-
-                const { conditions, params } = categoryMatchClause(categories);
                 const items = await dbAll(
-                    `SELECT ${ITEM_COLUMNS} FROM items WHERE ${conditions}`,
-                    params
+                    `SELECT ${ITEM_COLUMNS} FROM items WHERE ${AVAILABLE_IN_BAR}`,
+                    [request.user.bar_id]
                 );
                 return { items };
 
@@ -70,19 +67,11 @@ module.exports = function (fastify, opts, done) {
                 return { items };
             }
 
-            const bar = await dbGet("SELECT categories FROM bar WHERE id = ?", [request.user.bar_id]);
-            if (!bar) return reply.code(404).send({ error: "Bar non trovato" });
-
-            const categories = JSON.parse(bar.categories);
-            if (categories.length === 0) return { items: [] };
-
-            const { conditions, params } = categoryMatchClause(categories);
             const items = await dbAll(
-                `SELECT ${ITEM_COLUMNS} FROM items WHERE (${conditions}) AND item_sale = 1`,
-                params
+                `SELECT ${ITEM_COLUMNS} FROM items WHERE ${AVAILABLE_IN_BAR} AND item_sale = 1`,
+                [request.user.bar_id]
             );
             return { items };
-
 
         } catch (err) {
             console.error("Errore durante il recupero degli articoli:", err.message);
@@ -137,13 +126,17 @@ module.exports = function (fastify, opts, done) {
     fastify.post('/add-item',
         { preHandler: fastify.authorize(['admin']) }, async (request, reply) => {
             try {
-                const { name, price, category, note, min_stock, practical_unit, flag_sale, flag_purchase, flag_favorite } = request.body;
+                const { name, price, category, note, min_stock, practical_unit, flag_sale, flag_purchase, flag_favorite, bar_ids } = request.body;
 
                 const result = await dbRunWithResult(`INSERT INTO items
                 (name, price, category, note, minimum_stock, practical_unit, item_sale, item_purchase, item_favorite)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                     [name, price, category, note, min_stock, practical_unit, flag_sale, flag_purchase, flag_favorite]
                 );
+
+                // senza indicazioni un articolo nuovo è disponibile in tutti i bar
+                const barIds = Array.isArray(bar_ids) ? bar_ids : (await dbAll('SELECT id FROM bar')).map(bar => bar.id);
+                await setItemBars(result.lastID, barIds);
 
                 reply.code(201).send({ message: "articolo creato con successo", id: result.lastID });
 
@@ -183,16 +176,20 @@ module.exports = function (fastify, opts, done) {
                     }
                 }
 
-                if (updateFields.length === 0) {
+                const hasBarIds = Array.isArray(data.bar_ids);
+
+                if (updateFields.length === 0 && !hasBarIds) {
                     return reply.code(400).send({ message: "No valid field to update" });
                 }
 
-                values.push(id);
+                if (updateFields.length > 0) {
+                    values.push(id);
 
-                const query = `UPDATE items SET ${updateFields.join(', ')} WHERE id = ?`;
+                    // mando la query
+                    await dbRun(`UPDATE items SET ${updateFields.join(', ')} WHERE id = ?`, values);
+                }
 
-                // mando la query 
-                const result = await dbRun(query, values);
+                if (hasBarIds) await setItemBars(id, data.bar_ids);
 
                 reply.code(200).send({ message: "Articolo aggiornato con successo" });
 

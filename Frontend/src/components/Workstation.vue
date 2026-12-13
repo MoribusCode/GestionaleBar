@@ -39,7 +39,7 @@ const orderToClose = ref(null);
 // "bar" include anche le sue sotto-categorie "bar_2", "bar_3"... ("_" come separatore di gerarchia
 // nel nome), mentre "bar_2" resta specifico e non vede risalire gli item della sola "bar"
 function categoryMatches(itemCategory, assignedCategory) {
-  const item = itemCategory.toLowerCase();
+  const item = (itemCategory || '').toLowerCase(); // null se l'articolo è stato eliminato
   const assigned = assignedCategory.toLowerCase();
   return item === assigned || item.startsWith(`${assigned}_`);
 }

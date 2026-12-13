@@ -1,6 +1,7 @@
 //database.js
 const sqlite3 = require("sqlite3").verbose();
 const path = require("path");
+const migrateBarItems = require("./migrateBarItems");
 
 console.log('Connessione al database...');
 
@@ -361,6 +362,12 @@ db.serialize(() => {
     if (!existingColumns.has('bar_id')) {
       db.run('ALTER TABLE transaction_orders ADD COLUMN bar_id INTEGER');
     }
+  });
+
+  // Disponibilità dei prodotti per bar (vedi migrateBarItems.js)
+  migrateBarItems(db, (err, converted) => {
+    if (err) console.error('Errore migrazione bar_items:', err.message);
+    else if (converted) console.log('Migrazione bar_items completata');
   });
 });
 

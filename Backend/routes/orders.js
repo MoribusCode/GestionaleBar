@@ -20,29 +20,12 @@ module.exports = function (fastify, opts, done) {
         });
     }
 
-    // condizione SQL che matcha una categoria esatta oppure una sua sotto-categoria (es. "bar" include
-    // anche "bar_2", "bar_3"...)
-    function categoryMatchClause(categoryNames) {
-        const conditions = categoryNames.map(() => "lower(category) LIKE ?").join(' OR ');
-        const params = categoryNames.map((name) => `${name.toLowerCase()}%`);
-        return { conditions, params };
-    }
-
     // calcola prodotti/quantità per il registro "Vendite Bar" di un bar, a partire dagli ordini
     // attualmente aperti su quel bar (non ancora chiusi). Usato sia dalla chiusura giornata sia
     // dall'export manuale dallo storico, cosi producono lo stesso identico registro.
     // Ritorna null se il bar non ha ordini aperti.
-    async function computeVenditeBarData(barId, allItemNames) {
-        const bar = await dbGet('SELECT categories, printer_ip FROM bar WHERE id = ?', [barId]);
-        const barCategories = JSON.parse(bar?.categories || '[]');
-        let catalogItems = [];
-        if (barCategories.length > 0) {
-            const { conditions, params } = categoryMatchClause(barCategories);
-            catalogItems = await dbAll(
-                `SELECT name, price FROM items WHERE item_sale = 1 AND (${conditions})`,
-                params
-            );
-        }
+    async function computeVenditeBarData(barId) {
+        const bar = await dbGet('SELECT printer_ip FROM bar WHERE id = ?', [barId]);
 
         const rows = await dbAll(`
         SELECT
@@ -71,29 +54,31 @@ module.exports = function (fastify, opts, done) {
             items: JSON.parse(row.items)
         }));
 
-        // quantità vendute per prodotto. Un articolo non nel catalogo filtrato per bar viene:
-        // - escluso dal registro se esiste ancora a catalogo (solo categoria/item_sale non attivi su questo bar)
-        // - incluso con il prezzo registrato sull'ordine se è stato cancellato del tutto (altrimenti
-        //   il totale del registro non tornerebbe con l'incasso reale del giorno)
         const quantita = {};
-        const catalogNames = new Set(catalogItems.map(i => i.name));
-        const prezziFuoriCatalogo = new Map();
+        const prezziVenduti = new Map();
         for (const order of barOrders) {
             for (const item of order.items) {
-                if (catalogNames.has(item.name)) {
-                    quantita[item.name] = (quantita[item.name] || 0) + item.quantity;
-                } else if (!allItemNames.has(item.name)) {
-                    quantita[item.name] = (quantita[item.name] || 0) + item.quantity;
-                    if (!prezziFuoriCatalogo.has(item.name)) {
-                        prezziFuoriCatalogo.set(item.name, Number(item.price) || 0);
-                    }
+                quantita[item.name] = (quantita[item.name] || 0) + item.quantity;
+                if (!prezziVenduti.has(item.name)) {
+                    prezziVenduti.set(item.name, Number(item.price) || 0);
                 }
             }
         }
 
+        // nel registro: i prodotti disponibili nel bar più tutto ciò che è stato venduto, anche se
+        // nel frattempo è stato tolto dal bar o cancellato (in quel caso vale il prezzo dell'ordine)
+        const venduti = [...prezziVenduti.keys()];
+        const catalogItems = await dbAll(
+            `SELECT name, price FROM items
+             WHERE (item_sale = 1 AND id IN (SELECT item_id FROM bar_items WHERE bar_id = ?))
+                OR name IN (${venduti.map(() => '?').join(', ')})`,
+            [barId, ...venduti]
+        );
+        const catalogNames = new Set(catalogItems.map(i => i.name));
+
         const prodotti = [
             ...catalogItems.map(i => ({ nome: i.name, prezzo: i.price })),
-            ...[...prezziFuoriCatalogo].map(([nome, prezzo]) => ({ nome, prezzo }))
+            ...venduti.filter(nome => !catalogNames.has(nome)).map(nome => ({ nome, prezzo: prezziVenduti.get(nome) }))
         ];
 
         return { bar, barOrders, prodotti, quantita };
@@ -381,62 +366,36 @@ module.exports = function (fastify, opts, done) {
         const { orderId, category } = request.params;
 
         try {
-            console.log("ordine:", orderId, ",", category)
-            // Controllo quante righe "in attesa" ci sono nell'ordine
-            const pendingRows = await dbAll(
-                "SELECT * FROM order_items WHERE order_id = ? AND status = 'in attesa'",
-                [orderId]
+            // la categoria esatta oppure una sua sotto-categoria ("bar" include "bar_2")
+            const name = category.toLowerCase();
+            const subcategories = `${name.replace(/[\\%_]/g, '\\$&')}\\_%`;
+
+            // prima si segnano le proprie righe, poi si ricalcola lo stato dell'ordine con una sola
+            // query: così più categorie/postazioni che chiudono insieme non si sovrascrivono
+            await dbRun(
+                `UPDATE order_items SET status = 'parziale'
+                 WHERE order_id = ? AND status = 'in attesa'
+                 AND item_name IN (SELECT name FROM items WHERE lower(category) = ? OR lower(category) LIKE ? ESCAPE '\\')`,
+                [orderId, name, subcategories]
+            );
+            await dbRun(
+                `UPDATE orders SET status = CASE
+                    WHEN EXISTS (SELECT 1 FROM order_items WHERE order_id = ? AND status = 'in attesa') THEN 'parziale'
+                    ELSE 'completato' END
+                 WHERE order_id = ?`,
+                [orderId, orderId]
             );
 
-            if (pendingRows.length === 0) {
-                return reply.status(400).send({ message: "Non ci sono righe in attesa da chiudere" });
+            const order = await dbGet("SELECT status FROM orders WHERE order_id = ?", [orderId]);
+            if (!order) {
+                return reply.status(404).send({ message: "Ordine non trovato" });
             }
-            console.log(orderId, category)
-            // "category" nella clausola sotto risolve sempre a i.category: order_items non ha
-            // una colonna con quel nome, quindi non serve qualificarla per evitare ambiguità
-            const categoryMatch = categoryMatchClause([category]);
-            const categoryRows = await dbAll(
-                `SELECT *
-                    FROM order_items oi
-                    LEFT JOIN items i ON oi.item_name = i.name
-                    WHERE oi.order_id = ?
-                    AND oi.status = 'in attesa'
-                    AND (${categoryMatch.conditions})`,
-                [orderId, ...categoryMatch.params]
-            );
 
-            console.log(categoryRows.length, ",", pendingRows.length)
-            if (categoryRows.length === pendingRows.length) {
-                console.log("ultima parte fatta, chiudo totalmente l'ordine")
-                await dbRun(
-                    "UPDATE order_items SET status = 'completato' WHERE order_id = ?",
-                    [orderId]
-                );
-                await dbRun(
-                    "UPDATE orders SET status = 'completato' WHERE order_id = ?",
-                    [orderId]
-                );
-                return { orderId, status: "completato" };
-            } else {
-                console.log("riga completata, ordine in stato parziale")
-                await dbRun(
-                    `UPDATE order_items
-                    SET status = 'parziale'
-                    WHERE order_id = ?
-                    AND item_name IN (SELECT name FROM items WHERE ${categoryMatch.conditions})`,
-                    [orderId, ...categoryMatch.params]
-                );
-
-                // Aggiorna status ordine se non era già parziale
-                const order = await dbGet("SELECT status FROM orders WHERE order_id = ?", [orderId]);
-                if (order.status !== "parziale") {
-                    await dbRun(
-                        "UPDATE orders SET status = 'parziale' WHERE order_id = ?",
-                        [orderId]
-                    );
-                }
-                return { orderId, status: "parziale", category };
+            if (order.status === "completato") {
+                await dbRun("UPDATE order_items SET status = 'completato' WHERE order_id = ?", [orderId]);
             }
+
+            return { orderId, status: order.status, category };
         } catch (err) {
             console.error("Errore chiusura ordine:", err.message);
             return reply.status(500).send({ message: err.message });
@@ -487,14 +446,9 @@ module.exports = function (fastify, opts, done) {
             const closureDate = new Date();
             const closedBars = [];
 
-            // nomi di tutti gli articoli esistenti (a prescindere da bar/categoria/item_sale): serve
-            // per distinguere un articolo davvero cancellato dal catalogo da uno solo momentaneamente
-            // fuori dalle categorie attive del bar, che invece nel registro non deve comparire
-            const allItemNames = new Set((await dbAll('SELECT name FROM items')).map(i => i.name));
-
             for (const barId of barIds) {
 
-                const venditeData = await computeVenditeBarData(barId, allItemNames);
+                const venditeData = await computeVenditeBarData(barId);
                 if (!venditeData) continue; // niente da chiudere per questo bar
                 const { bar, barOrders, prodotti, quantita } = venditeData;
 
@@ -514,8 +468,7 @@ module.exports = function (fastify, opts, done) {
 
                 // totale reale incassato (somma di quanto addebitato in ogni ordine), NON il totale del
                 // registro Excel: quello è ricalcolato sui prezzi ATTUALI di catalogo e si disallinea dal
-                // vero incasso se un prezzo cambia tra la vendita e la chiusura, o se un articolo esce dal
-                // catalogo/categoria attiva del bar nel frattempo
+                // vero incasso se un prezzo cambia tra la vendita e la chiusura
                 const barTotal = barOrders.reduce((sum, order) => sum + (Number(order.totalPrice) || 0), 0);
 
                 // tutte le scritture di questa chiusura in un'unica transazione, con insert bulk
@@ -631,12 +584,11 @@ module.exports = function (fastify, opts, done) {
                 barIds = [request.user.bar_id];
             }
 
-            const allItemNames = new Set((await dbAll('SELECT name FROM items')).map(i => i.name));
             const exportDate = new Date();
 
             const sheets = [];
             for (const barId of barIds) {
-                const venditeData = await computeVenditeBarData(barId, allItemNames);
+                const venditeData = await computeVenditeBarData(barId);
                 if (!venditeData) continue;
 
                 sheets.push({

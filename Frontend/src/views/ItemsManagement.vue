@@ -26,8 +26,25 @@ const { categoryNames, fetchCategories } = useCategories();
 const items = ref(); // undefined finché non arriva la prima risposta: la tabella lo interpreta come "in caricamento"
 const selectedItem = ref(null);
 const itemToDelete = ref(null);
+const bars = ref([]);
 
-// Filtro tabella: ricerca per nome + categoria
+const fetchBars = async () => {
+  try {
+    const res = await axios.get(`${API_BASE_URL}/bars`, { withCredentials: true });
+    bars.value = res.data.bars || [];
+  } catch (error) {
+    console.error('Errore nel recupero dei bar:', error);
+  }
+};
+
+function toggleBar(barId) {
+  const selected = formData.value.bar_ids;
+  formData.value.bar_ids = selected.includes(barId)
+    ? selected.filter((id) => id !== barId)
+    : [...selected, barId];
+}
+
+// Filtro tabella: ricerca per nome + categoria + bar
 const searchQuery = ref('');
 
 // "all" e non "" / null: il Dropdown di PrimeVue tratta sia "" che null come "nessuna selezione"
@@ -40,6 +57,14 @@ const categoryFilterOptions = computed(() => [
   ...categoryNames.value.map((c) => ({ label: c, value: c })),
 ]);
 
+const ALL_BARS = 'all';
+const barFilter = ref(ALL_BARS);
+
+const barFilterOptions = computed(() => [
+  { label: 'Tutti i bar', value: ALL_BARS },
+  ...bars.value.map((bar) => ({ label: `Bar ${bar.id}`, value: bar.id })),
+]);
+
 const filteredItems = computed(() => {
   if (items.value === undefined) return undefined;
   const query = searchQuery.value.trim().toLowerCase();
@@ -47,6 +72,10 @@ const filteredItems = computed(() => {
   return items.value.filter((item) => {
 
     if (categoryFilter.value !== ALL_CATEGORIES && item.category !== categoryFilter.value) {
+      return false;
+    }
+
+    if (barFilter.value !== ALL_BARS && !(item.bar_ids || []).includes(barFilter.value)) {
       return false;
     }
 
@@ -104,7 +133,8 @@ const formData = ref({
   practical_unit: '',
   flag_sale: false,
   flag_purchase: false,
-  flag_favorite: false
+  flag_favorite: false,
+  bar_ids: []
 });
 
 const resetForm = () => {
@@ -117,7 +147,8 @@ const resetForm = () => {
     practical_unit: '',
     flag_sale: false,
     flag_purchase: false,
-    flag_favorite: false
+    flag_favorite: false,
+    bar_ids: bars.value.map((bar) => bar.id)
   };
   selectedItem.value = null;
 
@@ -155,7 +186,8 @@ const openEditDialog = (item) => {
     practical_unit: item.practical_unit,
     flag_sale: item.item_sale === 1 || item.item_sale === true,
     flag_purchase: item.item_purchase === 1 || item.item_purchase === true,
-    flag_favorite: item.item_favorite === 1 || item.item_favorite === true
+    flag_favorite: item.item_favorite === 1 || item.item_favorite === true,
+    bar_ids: [...(item.bar_ids || [])]
   };
   imagePreviewUrl.value = imageUrlForItem(item);
   managementTemplate.value.openEdit();
@@ -177,7 +209,9 @@ const saveItem = async () => {
       practical_unit: formData.value.practical_unit,
       flag_sale: formData.value.flag_sale,
       flag_purchase: formData.value.flag_purchase,
-      flag_favorite: formData.value.flag_favorite
+      flag_favorite: formData.value.flag_favorite,
+      // se l'elenco dei bar non è stato caricato non si invia nulla, per non svuotare la disponibilità
+      bar_ids: bars.value.length ? formData.value.bar_ids : undefined
     };
 
     if (selectedItem.value) {
@@ -224,6 +258,7 @@ const deleteItem = async () => {
 onMounted(() => {
   fetchItems();
   fetchCategories();
+  fetchBars();
 });
 </script>
 
@@ -256,6 +291,13 @@ onMounted(() => {
         optionLabel="label"
         optionValue="value"
         :class="[fieldClass, 'w-56!']"
+      />
+      <Dropdown
+        v-model="barFilter"
+        :options="barFilterOptions"
+        optionLabel="label"
+        optionValue="value"
+        :class="[fieldClass, 'w-44!']"
       />
     </template>
 
@@ -399,6 +441,25 @@ onMounted(() => {
             placeholder="0"
             :inputClass="fieldClass"
           />
+        </div>
+      </div>
+
+      <!-- Disponibilità per bar -->
+      <div class="flex flex-col gap-1.5">
+        <label class="text-xs font-semibold uppercase tracking-wide text-slate-600">Disponibile in</label>
+        <div class="flex flex-wrap gap-2">
+          <button
+            v-for="bar in bars"
+            :key="bar.id"
+            type="button"
+            class="rounded-full border px-4 py-2 text-sm font-semibold transition-colors"
+            :class="formData.bar_ids.includes(bar.id)
+              ? 'border-slate-800 bg-slate-800 text-white'
+              : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'"
+            @click="toggleBar(bar.id)"
+          >
+            Bar {{ bar.id }}
+          </button>
         </div>
       </div>
 

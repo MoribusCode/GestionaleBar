@@ -6,11 +6,9 @@ import Button from 'primevue/button';
 import InputText from 'primevue/inputtext';
 import ToggleSwitch from 'primevue/toggleswitch';
 import ManagementTemplate from '@/components/ManagementTemplate.vue';
-import { useCategories } from '@/composables/useCategories';
 import { API_BASE_URL } from '@/store';
 
 const managementTemplate = ref(null);
-const { categoryNames, fetchCategories } = useCategories();
 
 const bars = ref();
 const selectedBar = ref(null);
@@ -18,13 +16,12 @@ const barToDelete = ref(null);
 
 const formData = ref({
   printer_ip: '',
-  categories: [],
   pos_enabled: false,
   print_tags: true
 });
 
 const resetForm = () => {
-  formData.value = { printer_ip: '', categories: [], pos_enabled: false, print_tags: true };
+  formData.value = { printer_ip: '', pos_enabled: false, print_tags: true };
   selectedBar.value = null;
 };
 
@@ -46,24 +43,10 @@ const openEditDialog = (bar) => {
   selectedBar.value = bar;
   formData.value = {
     printer_ip: bar.printer_ip,
-    categories: [...(bar.categories || [])],
     pos_enabled: !!bar.pos_enabled,
     print_tags: bar.print_tags !== false
   };
   managementTemplate.value.openEdit();
-};
-
-const isCategorySelected = (category) => {
-  return formData.value.categories.includes(category);
-};
-
-const toggleCategory = (category) => {
-  const index = formData.value.categories.indexOf(category);
-  if (index === -1) {
-    formData.value.categories.push(category); //aggiugo
-  } else {
-    formData.value.categories.splice(index, 1); //rimuovo
-  }
 };
 
 const saveBar = async () => {
@@ -110,7 +93,6 @@ const deleteBar = async () => {
 
 onMounted(() => {
   fetchBars();
-  fetchCategories();
 });
 </script>
 
@@ -130,20 +112,6 @@ onMounted(() => {
     <template #columns>
       <Column field="id" header="ID" style="width: 8%"></Column>
       <Column field="printer_ip" header="IP Stampante" style="width: 22%"></Column>
-      <Column header="Categorie">
-        <template #body="{ data }">
-          <div class="flex flex-wrap gap-1.5">
-            <span
-              v-for="category in data.categories"
-              :key="category"
-              class="inline-block rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600"
-            >
-              {{ category }}
-            </span>
-            <span v-if="!data.categories?.length" class="text-slate-400 text-sm">—</span>
-          </div>
-        </template>
-      </Column>
       <Column header="POS" style="width: 10%">
         <template #body="{ data }">
           <span
@@ -187,25 +155,6 @@ onMounted(() => {
           class= "w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-800 outline-none focus:border-slate-700 focus:bg-white"
           required
         />
-      </div>
-
-      <!-- Categorie -->
-      <div class="flex flex-col gap-1.5">
-        <label class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-600">Categorie</label>
-        <div class="flex flex-wrap gap-2">
-          <button
-            v-for="category in categoryNames"
-            :key="category"
-            type="button"
-            class="rounded-full border px-4 py-2 text-sm font-semibold transition-colors"
-            :class="isCategorySelected(category)
-              ? 'border-slate-800 bg-slate-800 text-white'
-              : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'"
-            @click="toggleCategory(category)"
-          >
-            {{ category }}
-          </button>
-        </div>
       </div>
 
       <!-- Abilita POS -->
